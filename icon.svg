@@ -1,0 +1,20 @@
+{
+  "name": "Coran Vocal",
+  "short_name": "Coran Vocal",
+  "description": "Application vocale du Coran pour mal-voyants",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#000000",
+  "theme_color": "#000000",
+  "lang": "ar",
+  "dir": "rtl",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
