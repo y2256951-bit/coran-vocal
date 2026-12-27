@@ -84,9 +84,51 @@
       font-size: 1.3rem;
       border-radius: 14px;
     }
+
+    /* Écran de téléchargement initial */
+    #ecranTelechargement {
+      position: fixed;
+      inset: 0;
+      background: #000;
+      z-index: 1000;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      padding: 2rem;
+    }
+    #ecranTelechargement h2 {
+      font-size: 1.5rem;
+      margin-bottom: 1.5rem;
+    }
+    #barreFond {
+      width: 85%;
+      height: 30px;
+      background: #333;
+      border-radius: 15px;
+      overflow: hidden;
+      border: 2px solid #fff;
+    }
+    #barreProgression {
+      height: 100%;
+      width: 0%;
+      background: #1e7d3a;
+      transition: width 0.3s;
+    }
+    #texteProgression {
+      margin-top: 1.5rem;
+      font-size: 1.3rem;
+    }
   </style>
 </head>
 <body>
+
+  <!-- Écran de téléchargement automatique au premier lancement -->
+  <div id="ecranTelechargement">
+    <h2>جاري تحميل القرآن...</h2>
+    <div id="barreFond"><div id="barreProgression"></div></div>
+    <p id="texteProgression">0 / 114</p>
+  </div>
 
   <div class="haut">
     <h1>Coran Vocal</h1>
@@ -113,8 +155,10 @@
     const statut = document.getElementById('statut');
     const audio = document.getElementById('audio');
 
-    let versets = [];
-    let indexVerset = 0;
+    const ecranTelechargement = document.getElementById('ecranTelechargement');
+    const barreProgression = document.getElementById('barreProgression');
+    const texteProgression = document.getElementById('texteProgression');
+
     let enLecture = false;
     let wakeLock = null;
     let sourateActuelle = 0;
@@ -124,60 +168,142 @@
       try { if (navigator.vibrate) navigator.vibrate(motif); } catch (e) {}
     }
 
-    // --- Service Worker + Installation PWA ---
-    if ('serviceWorker' in navigator) {
-      window.addEventListener('load', () => {
-        navigator.serviceWorker.register('sw.js').catch(() => {});
+    // --- Base de données pour le stockage hors ligne ---
+    const DB_NAME = 'coran-vocal-db';
+    const STORE_NAME = 'sourates';
+    let db = null;
+
+    function ouvrirDB() {
+      return new Promise((resolve, reject) => {
+        const req = indexedDB.open(DB_NAME, 1);
+        req.onupgradeneeded = () => req.result.createObjectStore(STORE_NAME);
+        req.onsuccess = () => { db = req.result; resolve(); };
+        req.onerror = () => reject(req.error);
       });
     }
 
-    let deferredPrompt = null;
-    window.addEventListener('beforeinstallprompt', (e) => {
-      e.preventDefault();
-      deferredPrompt = e;
+    function stockerSourate(num, blob) {
+      return new Promise((resolve) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        tx.objectStore(STORE_NAME).put(blob, num);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      });
+    }
+
+    function lireSourate(num) {
+      return new Promise((resolve) => {
+        const tx = db.transaction(STORE_NAME, 'readonly');
+        const req = tx.objectStore(STORE_NAME).get(num);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => resolve(null);
+      });
+    }
+
+    // URL d'une sourate complète (Yassine ou autre récitateur - ici on garde Saad Al-Ghamdi via mp3quran pour 1 fichier par sourate)
+    function urlSourateComplete(num) {
+      const n = String(num).padStart(3, '0');
+      return `https://server8.mp3quran.net/s_gmd/${n}.mp3`;
+    }
+
+    // --- Téléchargement automatique au premier lancement ---
+    async function lancerTelechargementInitial() {
+      await ouvrirDB();
+      const total = 114;
+      let deja = 0;
+
+      for (let i = 1; i <= total; i++) {
+        const existe = await lireSourate(i);
+        if (existe) {
+          deja++;
+          const pct = Math.round((deja / total) * 100);
+          barreProgression.style.width = pct + '%';
+          texteProgression.textContent = `${deja} / ${total}`;
+        }
+      }
+
+      if (deja >= total) {
+        // Tout est déjà téléchargé
+        ecranTelechargement.style.display = 'none';
+        btnInstall.style.display = 'block';
+        return;
+      }
+
+      // Télécharger les sourates manquantes dans l'ordre
+      let compteur = deja;
+      for (let i = 1; i <= total; i++) {
+        const existe = await lireSourate(i);
+        if (existe) continue;
+
+        try {
+          const resp = await fetch(urlSourateComplete(i));
+          if (!resp.ok) continue;
+          const blob = await resp.blob();
+          await stockerSourate(i, blob);
+        } catch (e) { /* erreur réseau sur cette sourate, on passe à la suivante */ }
+
+        compteur++;
+        const pct = Math.round((compteur / total) * 100);
+        barreProgression.style.width = pct + '%';
+        texteProgression.textContent = `${compteur} / ${total}`;
+
+        // Vibration toutes les 10 sourates
+        if (compteur % 10 === 0) vibrer(100);
+      }
+
+      // Fin du téléchargement : la barre disparaît, message d'installation
+      vibrer([200, 100, 200]);
+      ecranTelechargement.style.display = 'none';
       btnInstall.style.display = 'block';
-    });
+      statut.textContent = "جاهز";
+    }
 
-    btnInstall.addEventListener('click', async () => {
-      vibrer(150);
-      if (!deferredPrompt) return;
-      deferredPrompt.prompt();
-      await deferredPrompt.userChoice;
-      deferredPrompt = null;
-      btnInstall.style.display = 'none';
-    });
+    // --- Lecture d'une sourate ---
+    async function jouerSourate(num) {
+      const blob = await lireSourate(num);
+      if (!blob) {
+        statut.textContent = "السورة غير محملة";
+        vibrer([100,50,100]);
+        return;
+      }
+      sourateActuelle = num;
+      const url = URL.createObjectURL(blob);
+      audio.src = url;
+      enLecture = true;
+      btnPausePlay.textContent = "⏸️";
+      statut.textContent = "السورة " + num;
+      vibrer(200);
+      demanderWakeLock();
+      audio.play().catch(() => {
+        statut.textContent = "خطأ في التشغيل";
+        vibrer([100,50,100]);
+      });
+      mettreAJourMediaSession(num);
+    }
 
-    // --- Wake Lock (écran allumé pendant la lecture) ---
+    // --- Wake Lock ---
     async function demanderWakeLock() {
       try { if ('wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {}
     }
     function libererWakeLock() {
       if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
     }
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible' && enLecture) demanderWakeLock();
-    });
 
-    // --- Media Session (contrôles sur écran verrouillé) ---
-    function mettreAJourMediaSession(sourate, verset) {
+    // --- Media Session ---
+    function mettreAJourMediaSession(sourate) {
       if ('mediaSession' in navigator) {
         navigator.mediaSession.metadata = new MediaMetadata({
-          title: 'سورة ' + sourate + ' - آية ' + verset,
+          title: 'سورة ' + sourate,
           artist: 'سعد الغامدي',
           album: 'القرآن الكريم'
         });
-        navigator.mediaSession.setActionHandler('play', () => {
-          audio.play();
-          btnPausePlay.textContent = "⏸️";
-        });
-        navigator.mediaSession.setActionHandler('pause', () => {
-          audio.pause();
-          btnPausePlay.textContent = "▶️";
-        });
+        navigator.mediaSession.setActionHandler('play', () => { audio.play(); btnPausePlay.textContent = "⏸️"; });
+        navigator.mediaSession.setActionHandler('pause', () => { audio.pause(); btnPausePlay.textContent = "▶️"; });
         navigator.mediaSession.setActionHandler('stop', arreter);
       }
     }
 
+    // --- Reconnaissance vocale ---
     function normaliser(str) {
       return str.toLowerCase()
         .replace(/[\u064B-\u065F\u0670]/g, '')
@@ -250,63 +376,6 @@
       "الناس": 114, "ناس": 114, "nas": 114
     };
 
-    const nbVersets = [
-      0, 7, 286, 200, 176, 120, 165, 206, 75, 129, 109, 123, 111, 43, 52, 99, 128,
-      111, 110, 98, 135, 112, 78, 118, 64, 77, 227, 93, 88, 69, 60, 34, 30, 73, 54, 45,
-      83, 182, 88, 75, 85, 54, 53, 89, 59, 37, 35, 38, 29, 18, 45, 60, 49, 62, 55, 78,
-      96, 29, 22, 24, 13, 14, 11, 11, 18, 12, 12, 30, 52, 52, 44, 28, 28, 20, 56, 40,
-      31, 50, 40, 46, 42, 29, 19, 36, 25, 22, 17, 19, 26, 30, 20, 15, 21, 11, 8, 8,
-      19, 5, 8, 8, 11, 11, 8, 3, 9, 5, 4, 7, 3, 6, 3, 5, 4, 5, 6
-    ];
-
-    function urlVerset(surah, ayah) {
-      const s = String(surah).padStart(3, '0');
-      const a = String(ayah).padStart(3, '0');
-      return `https://cdn.jsdelivr.net/gh/mfeti/quran-audio@v1.0.0/saad-al-ghamdi/${s}/${a}.mp3`;
-    }
-
-    function jouerSourate(num) {
-      const total = nbVersets[num];
-      if (!total) return;
-      sourateActuelle = num;
-      versets = [];
-      for (let i = 1; i <= total; i++) {
-        versets.push(urlVerset(num, i));
-      }
-      indexVerset = 0;
-      enLecture = true;
-      btnPausePlay.textContent = "⏸️";
-      statut.textContent = "السورة " + num;
-      vibrer(200);
-      demanderWakeLock();
-      jouerVersetCourant();
-    }
-
-    function jouerVersetCourant() {
-      if (indexVerset >= versets.length) {
-        enLecture = false;
-        btnPausePlay.textContent = "▶️";
-        statut.textContent = "انتهت السورة";
-        vibrer([100,100,100]);
-        libererWakeLock();
-        return;
-      }
-      audio.src = versets[indexVerset];
-      mettreAJourMediaSession(sourateActuelle, indexVerset + 1);
-      audio.play().catch(() => {
-        statut.textContent = "خطأ في التحميل";
-        vibrer([100,50,100]);
-      });
-    }
-
-    audio.addEventListener('ended', () => {
-      if (enLecture) {
-        indexVerset++;
-        jouerVersetCourant();
-      }
-    });
-
-    // --- Reconnaissance vocale ---
     const Reconnaissance = window.SpeechRecognition || window.webkitSpeechRecognition;
     let reco = null;
 
@@ -319,23 +388,16 @@
       reco.onresult = (e) => {
         let trouve = null;
         let meilleurTexte = "";
-
         for (let i = 0; i < e.results[0].length; i++) {
           const brut = e.results[0][i].transcript;
           const t = normaliser(brut);
           if (i === 0) meilleurTexte = brut;
-
           for (const nom in sourates) {
-            if (t.includes(nom)) {
-              trouve = sourates[nom];
-              break;
-            }
+            if (t.includes(nom)) { trouve = sourates[nom]; break; }
           }
           if (trouve) break;
         }
-
         statut.textContent = "سمعت: " + meilleurTexte;
-
         if (trouve) {
           jouerSourate(trouve);
         } else if (normaliser(meilleurTexte).includes('ايقاف') || normaliser(meilleurTexte).includes('توقف') || normaliser(meilleurTexte).includes('قف')) {
@@ -345,19 +407,13 @@
         }
       };
 
-      reco.onerror = () => {
-        statut.textContent = "لم أسمع";
-        vibrer([100,50,100]);
-      };
+      reco.onerror = () => { statut.textContent = "لم أسمع"; vibrer([100,50,100]); };
     }
 
     btnEcouter.addEventListener('click', () => {
       if (ecouteActive) { vibrer([50,50,50]); return; }
       vibrer(200);
-      if (enLecture && !audio.paused) {
-        audio.pause();
-        btnPausePlay.textContent = "▶️";
-      }
+      if (enLecture && !audio.paused) { audio.pause(); btnPausePlay.textContent = "▶️"; }
       if (reco) {
         try {
           reco.start();
@@ -395,14 +451,41 @@
       audio.pause();
       audio.currentTime = 0;
       enLecture = false;
-      versets = [];
-      indexVerset = 0;
       btnPausePlay.textContent = "▶️";
       statut.textContent = "جاهز";
       libererWakeLock();
     }
 
     btnStop.addEventListener('click', arreter);
+
+    // --- Installation PWA ---
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('sw.js').catch(() => {});
+      });
+    }
+
+    let deferredPrompt = null;
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      deferredPrompt = e;
+    });
+
+    btnInstall.addEventListener('click', async () => {
+      vibrer(150);
+      if (!deferredPrompt) return;
+      deferredPrompt.prompt();
+      await deferredPrompt.userChoice;
+      deferredPrompt = null;
+      btnInstall.style.display = 'none';
+    });
+
+    // --- Démarrage ---
+    window.addEventListener('load', () => {
+      lancerTelechargementInitial().catch(() => {
+        ecranTelechargement.style.display = 'none';
+      });
+    });
   </script>
 
 </body>
