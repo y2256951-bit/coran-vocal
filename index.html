@@ -24,9 +24,9 @@
       border: none;
       color: white;
     }
-    #btnEcouter { background: #c62828; } /* Rouge */
+    #btnEcouter { background: #c62828; }
     #btnEcouter:active { background: #8e0000; }
-    #btnStop { background: #1e7d3a; } /* Vert */
+    #btnStop { background: #1e7d3a; }
     #btnStop:active { background: #145c2a; }
     #statut { margin-top: 1rem; font-size: 1.1rem; direction: rtl; }
   </style>
@@ -58,7 +58,6 @@
       speechSynthesis.speak(u);
     }
 
-    // Normalisation de l'arabe
     function normaliser(str) {
       return str
         .toLowerCase()
@@ -71,10 +70,9 @@
         .trim();
     }
 
-    // Table des sourates (Arabe + phonétique français)
     const sourates = {
-      "فاتحه": 1, "الفاتحه": 1, "الحمد": 1, "fatiha": 1, "fatiha": 1,
-      "بقره": 2, "البقره": 2, "baqara": 2, "baqarah": 2,
+      "فاتحه": 1, "الفاتحه": 1, "الحمد": 1, "fatiha": 1,
+      "بقره": 2, "البقره": 2, "baqara": 2,
       "ال عمران": 3, "عمران": 3, "imran": 3,
       "نساء": 4, "النساء": 4, "nisa": 4,
       "مائده": 5, "المائده": 5, "maida": 5,
@@ -189,11 +187,11 @@
       "الناس": 114, "ناس": 114, "nas": 114
     };
 
-    // URL Audio : Yassine Al-Jazairi (Warsh) - chaque sourate est un MP3
-    // Source : mp3quran.net
+    // Source miroir : GitHub Raw (dbenmous/warsh-quran-audio)
+    // Yassine Al-Jazairi - Warsh - 114 sourates
     function urlSourate(numero) {
       const n = String(numero).padStart(3, '0');
-      return `https://server11.mp3quran.net/yassin/$${n}.mp3`.replace('$$', '');
+      return `https://raw.githubusercontent.com/dbenmous/warsh-quran-audio/main/yassin_aljazairi/surahs/${n}.mp3`;
     }
 
     function jouerSourate(num) {
