@@ -4,6 +4,12 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Coran Vocal</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <meta name="theme-color" content="#000000">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <link rel="apple-touch-icon" href="icon.svg">
   <style>
     body {
       font-family: sans-serif;
@@ -19,14 +25,10 @@
       box-sizing: border-box;
       user-select: none;
       -webkit-user-select: none;
+      touch-action: manipulation;
     }
-    h1 {
-      font-size: 1.6rem;
-      margin: 0.3rem 0;
-    }
-    .haut, .bas {
-      width: 100%;
-    }
+    h1 { font-size: 1.6rem; margin: 0.3rem 0; }
+    .haut, .bas { width: 100%; }
     button {
       display: block;
       width: 92%;
@@ -36,8 +38,9 @@
       font-weight: bold;
       border-radius: 18px;
       cursor: pointer;
+      -webkit-tap-highlight-color: transparent;
+      transition: background 0.2s, opacity 0.2s;
     }
-    /* Bouton ROUGE agrandi */
     #btnEcouter {
       background: #c62828;
       padding: 2.1rem;
@@ -45,7 +48,13 @@
     }
     #btnEcouter:active { background: #8e0000; }
 
-    /* Bouton VERT agrandi */
+    /* État désactivé : bouton rouge inactif pendant l'écoute */
+    #btnEcouter.inactif {
+      background: #555555;
+      opacity: 0.6;
+      pointer-events: auto; /* on garde le clic pour pouvoir vibrer d'avertissement */
+    }
+
     #btnStop {
       background: #1e7d3a;
       padding: 2.1rem;
@@ -53,7 +62,6 @@
     }
     #btnStop:active { background: #145c2a; }
 
-    /* Bouton ROND BLANC du milieu très grand et bien visible */
     #btnPausePlay {
       background: #ffffff;
       color: #000;
@@ -75,12 +83,20 @@
       min-height: 1.5rem;
       margin: 0.3rem 0;
     }
+    #btnInstall {
+      display: none;
+      background: #1565c0;
+      padding: 1.2rem;
+      font-size: 1.3rem;
+      border-radius: 14px;
+    }
   </style>
 </head>
 <body>
 
   <div class="haut">
     <h1>Coran Vocal</h1>
+    <button id="btnInstall">📲 تثبيت التطبيق</button>
     <button id="btnEcouter">🎤 اسأل عن سورة</button>
     <p id="statut" aria-live="assertive">جاهز</p>
   </div>
@@ -99,6 +115,7 @@
     const btnEcouter = document.getElementById('btnEcouter');
     const btnPausePlay = document.getElementById('btnPausePlay');
     const btnStop = document.getElementById('btnStop');
+    const btnInstall = document.getElementById('btnInstall');
     const statut = document.getElementById('statut');
     const audio = document.getElementById('audio');
 
@@ -106,18 +123,45 @@
     let indexVerset = 0;
     let enLecture = false;
     let wakeLock = null;
+    let sourateActuelle = 0;
+    let ecouteActive = false;
 
     function vibrer(motif) {
-      if (navigator.vibrate) navigator.vibrate(motif);
+      try {
+        if (navigator.vibrate) navigator.vibrate(motif);
+      } catch (e) {}
     }
 
-    // --- Empêcher la mise en veille pendant la lecture ---
+    // --- Service Worker + Installation auto ---
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('sw.js').catch(() => {});
+      });
+    }
+
+    let deferredPrompt = null;
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      deferredPrompt = e;
+      btnInstall.style.display = 'block';
+    });
+
+    btnInstall.addEventListener('click', async () => {
+      vibrer(150);
+      if (!deferredPrompt) return;
+      deferredPrompt.prompt();
+      await deferredPrompt.userChoice;
+      deferredPrompt = null;
+      btnInstall.style.display = 'none';
+    });
+
+    // --- Wake Lock ---
     async function demanderWakeLock() {
       try {
         if ('wakeLock' in navigator) {
           wakeLock = await navigator.wakeLock.request('screen');
         }
-      } catch (e) { /* ignoré */ }
+      } catch (e) {}
     }
     function libererWakeLock() {
       if (wakeLock) {
@@ -125,14 +169,13 @@
         wakeLock = null;
       }
     }
-    // Réactiver le wake lock si l'utilisateur revient sur la page
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible' && enLecture) {
         demanderWakeLock();
       }
     });
 
-    // --- Media Session API (contrôles sur écran verrouillé) ---
+    // --- Media Session ---
     function mettreAJourMediaSession(sourate, verset) {
       if ('mediaSession' in navigator) {
         navigator.mediaSession.metadata = new MediaMetadata({
@@ -290,8 +333,6 @@
       19, 5, 8, 8, 11, 11, 8, 3, 9, 5, 4, 7, 3, 6, 3, 5, 4, 5, 6
     ];
 
-    let sourateActuelle = 0;
-
     function urlVerset(surah, ayah) {
       const s = String(surah).padStart(3, '0');
       const a = String(ayah).padStart(3, '0');
@@ -339,6 +380,7 @@
       }
     });
 
+    // --- Reconnaissance vocale ---
     const Reconnaissance = window.SpeechRecognition || window.webkitSpeechRecognition;
     let reco = null;
 
@@ -383,10 +425,36 @@
       };
     }
 
+    // --- Bouton ROUGE : lancer l'écoute ---
     btnEcouter.addEventListener('click', () => {
-      vibrer(150);
-      if (reco) reco.start();
-      else statut.textContent = "التعرف غير متوفر";
+      // Si l'écoute est déjà active, le bouton rouge est inactif : vibration d'avertissement uniquement
+      if (ecouteActive) {
+        vibrer([50, 50, 50]);
+        return;
+      }
+
+      // Vibration immédiate de lancement
+      vibrer(200);
+
+      // Arrêter la lecture en cours pour libérer le micro
+      if (enLecture && !audio.paused) {
+        audio.pause();
+        btnPausePlay.textContent = "▶️";
+      }
+
+      if (reco) {
+        try {
+          reco.start();
+          ecouteActive = true;
+          btnEcouter.classList.add('inactif');
+          statut.textContent = "أستمع...";
+        } catch (e) {
+          statut.textContent = "الميكروفون مشغول";
+          vibrer([100,50,100]);
+        }
+      } else {
+        statut.textContent = "التعرف غير متوفر";
+      }
     });
 
     btnPausePlay.addEventListener('click', () => {
@@ -403,7 +471,18 @@
       }
     });
 
+    // --- Bouton VERT : arrêter l'écoute (et la lecture) ---
     function arreter() {
+      vibrer([50,50,50]);
+
+      // Arrêter la reconnaissance vocale si active
+      if (ecouteActive && reco) {
+        try { reco.stop(); } catch (e) {}
+      }
+      ecouteActive = false;
+      btnEcouter.classList.remove('inactif');
+
+      // Arrêter la lecture audio
       audio.pause();
       audio.currentTime = 0;
       enLecture = false;
@@ -411,7 +490,6 @@
       indexVerset = 0;
       btnPausePlay.textContent = "▶️";
       statut.textContent = "جاهز";
-      vibrer([50,50,50]);
       libererWakeLock();
     }
 
