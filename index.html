@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Coran Vocal</title>
+  <style>
+    body {
+      font-family: sans-serif;
+      background: #000;
+      color: #fff;
+      text-align: center;
+      padding: 1.5rem;
+      margin: 0;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      height: 100vh;
+      box-sizing: border-box;
+    }
+    h1 {
+      font-size: 1.6rem;
+      margin: 0.5rem 0;
+    }
+    .haut, .bas {
+      width: 100%;
+    }
+    button {
+      display: block;
+      width: 90%;
+      margin: 0.5rem auto;
+      border: none;
+      color: white;
+      font-weight: bold;
+      border-radius: 16px;
+      cursor: pointer;
+    }
+    #btnEcouter {
+      background: #c62828;
+      padding: 1.8rem;
+      font-size: 1.6rem;
+    }
+    #btnEcouter:active { background: #8e0000; }
+
+    #btnStop {
+      background: #1e7d3a;
+      padding: 1.8rem;
+      font-size: 1.6rem;
+    }
+    #btnStop:active { background: #145c2a; }
+
+    /* Bouton rond blanc au milieu */
+    #btnPausePlay {
+      background: #ffffff;
+      color: #000;
+      width: 110px;
+      height: 110px;
+      border-radius: 50%;
+      margin: 1rem auto;
+      font-size: 2.5rem;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 0 20px rgba(255,255,255,0.4);
+    }
+    #btnPausePlay:active { background: #dddddd; }
+
+    #statut {
+      font-size: 1.1rem;
+      min-height: 1.5rem;
+      margin: 0.5rem 0;
+    }
+  </style>
+</head>
+<body>
+
+  <div class="haut">
+    <h1>Coran Vocal</h1>
+    <button id="btnEcouter">🎤 اسأل عن سورة</button>
+    <p id="statut" aria-live="assertive">جاهز</p>
+  </div>
+
+  <div class="milieu">
+    <button id="btnPausePlay" aria-label="Pause ou lecture">▶️</button>
+  </div>
+
+  <div class="bas">
+    <button id="btnStop">⏹️ إيقاف</button>
+  </div>
+
+  <audio id="audio" preload="none"></audio>
+
+  <script>
+    const btnEcouter = document.getElementById('btnEcouter');
+    const btnPausePlay = document.getElementById('btnPausePlay');
+    const btnStop = document.getElementById('btnStop');
+    const statut = document.getElementById('statut');
+    const audio = document.getElementById('audio');
+
+    let versets = [];        // Liste des URLs de versets de la sourate en cours
+    let indexVerset = 0;     // Verset en cours
+    let enLecture = false;
+
+    function vibrer(motif) {
+      if (navigator.vibrate) navigator.vibrate(motif);
+    }
+
+    function normaliser(str) {
+      return str
+        .toLowerCase()
+        .replace(/[\u064B-\u065F\u0670]/g, '')
+        .replace(/[أإآٱ]/g, 'ا')
+        .replace(/ة/g, 'ه')
+        .replace(/ى/g, 'ي')
+        .replace(/[^\u0600-\u06FFa-z\s]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
+
+    const sourates = {
+      "فاتحه": 1, "الفاتحه": 1, "الحمد": 1, "fatiha": 1,
+      "بقره": 2, "البقره": 2, "baqara": 2,
+      "ال عمران": 3, "عمران": 3, "imran": 3,
+      "نساء": 4, "النساء": 4, "nisa": 4,
+      "مائده": 5, "المائده": 5, "maida": 5,
+      "انعام": 6, "الانعام": 6, "anam": 6,
+      "اعراف": 7, "الاعراف": 7, "araf": 7,
+      "انفال": 8, "الانفال": 8, "anfal": 8,
+      "توبه": 9, "التوبه": 9, "tawba": 9,
+      "يونس": 10, "younes": 10,
+      "هود": 11, "hud": 11,
+      "يوسف": 12, "youssef": 12,
+      "رعد": 13, "الرعد": 13, "rad": 13,
+      "ابراهيم": 14, "ibrahim": 14,
+      "حجر": 15, "الحجر": 15, "hijr": 15,
+      "نحل": 16, "النحل": 16, "nahl": 16,
+      "اسراء": 17, "isra": 17,
+      "كهف": 18, "الكهف": 18, "kahf": 18,
+      "مريم": 19, "maryam": 19,
+      "طه": 20, "taha": 20,
+      "انبياء": 21, "anbiya": 21,
+      "حج": 22, "الحج": 22, "hajj": 22,
+      "مؤمنون": 23, "muminun": 23,
+      "نور": 24, "النور": 24, "nour": 24,
+      "فرقان": 25, "furqan": 25,
+      "شعراء": 26, "shuara": 26,
+      "نمل": 27, "النمل": 27, "naml": 27,
+      "قصص": 28, "qasas": 28,
+      "عنكبوت": 29, "ankabut": 29,
+      "روم": 30, "rum": 30,
+      "لقمان": 31, "luqman": 31,
+      "السجده": 32, "sajda": 32,
+      "احزاب": 33, "ahzab": 33,
+      "سبا": 34, "saba": 34,
+      "فاطر": 35, "fatir": 35,
+      "يس": 36, "ياسين": 36, "yassine": 36, "yasin": 36,
+      "صافات": 37, "saffat": 37,
+      "ص": 38, "sad": 38,
+      "الزمر": 39, "zumar": 39,
+      "غافر": 40, "ghafir": 40,
+      "فصلت": 41, "fussilat": 41,
+      "الشوري": 42, "shura": 42,
+      "زخرف": 43, "zukhruf": 43,
+      "الدخان": 44, "dukhan": 44,
+      "الجاثيه": 45, "jathiya": 45,
+      "الاحقاف": 46, "ahqaf": 46,
+      "محمد": 47, "muhammad": 47,
+      "الفتح": 48, "fath": 48,
+      "الحجرات": 49, "hujurat": 49,
+      "ق": 50, "qaf": 50,
+      "الذاريات": 51, "dhariyat": 51,
+      "الطور": 52, "tur": 52,
+      "النجم": 53, "najm": 53,
+      "القمر": 54, "qamar": 54,
+      "الرحمن": 55, "rahman": 55,
+      "الواقعه": 56, "waqia": 56,
+      "الحديد": 57, "hadid": 57,
+      "المجادله": 58, "mujadila": 58,
+      "الحشر": 59, "حشر": 59, "hashr": 59,
+      "الممتحنه": 60, "mumtahana": 60,
+      "الصف": 61, "saff": 61,
+      "الجمعه": 62, "jumua": 62,
+      "المنافقون": 63, "munafiqun": 63,
+      "التغابن": 64, "taghabun": 64,
+      "الطلاق": 65, "talaq": 65,
+      "التحريم": 66, "tahrim": 66,
+      "الملك": 67, "ملك": 67, "mulk": 67,
+      "القلم": 68, "qalam": 68,
+      "الحاقه": 69, "haqqa": 69,
+      "المعارج": 70, "maarij": 70,
+      "نوح": 71, "nuh": 71,
+      "الجن": 72, "jinn": 72,
+      "المزمل": 73, "muzzammil": 73,
+      "المدثر": 74, "muddathir": 74,
+      "القيامه": 75, "qiyama": 75,
+      "الانسان": 76, "insan": 76,
+      "المرسلات": 77, "mursalat": 77,
+      "النبأ": 78, "النبا": 78, "naba": 78,
+      "النازعات": 79, "naziat": 79,
+      "عبس": 80, "abasa": 80,
+      "التكوير": 81, "takwir": 81,
+      "الانفطار": 82, "infitar": 82,
+      "المطففين": 83, "mutaffifin": 83,
+      "الانشقاق": 84, "inshiqaq": 84,
+      "البروج": 85, "buruj": 85,
+      "الطارق": 86, "tariq": 86,
+      "الاعلي": 87, "ala": 87,
+      "الغاشيه": 88, "ghashiya": 88,
+      "الفجر": 89, "fajr": 89,
+      "البلد": 90, "balad": 90,
+      "الشمس": 91, "shams": 91,
+      "الليل": 92, "layl": 92,
+      "الضحي": 93, "duha": 93,
+      "الشرح": 94, "الانشراح": 94, "sharh": 94,
+      "التين": 95, "tin": 95,
+      "العلق": 96, "alaq": 96,
+      "القدر": 97, "qadr": 97,
+      "البينه": 98, "bayyina": 98,
+      "الزلزله": 99, "zalzala": 99,
+      "العاديات": 100, "adiyat": 100,
+      "القارعه": 101, "qaria": 101,
+      "التكاثر": 102, "takathur": 102,
+      "العصر": 103, "asr": 103,
+      "الهمزه": 104, "humaza": 104,
+      "الفيل": 105, "fil": 105,
+      "قريش": 106, "quraysh": 106,
+      "الماعون": 107, "maun": 107,
+      "الكوثر": 108, "kawthar": 108,
+      "الكافرون": 109, "kafirun": 109,
+      "النصر": 110, "nasr": 110,
+      "المسد": 111, "اللهب": 111, "masad": 111,
+      "الاخلاص": 112, "اخلاص": 112, "ikhlas": 112,
+      "الفلق": 113, "فلق": 113, "falaq": 113,
+      "الناس": 114, "ناس": 114, "nas": 114
+    };
+
+    // Nombre de versets de chaque sourate
+    const nbVersets = [
+      0, 7, 286, 200, 176, 120, 165, 206, 75, 129, 109, 123, 111, 43, 52, 99, 128,
+      111, 110, 98, 135, 112, 78, 118, 64, 77, 227, 93, 88, 69, 60, 34, 30, 73, 54, 45,
+      83, 182, 88, 75, 85, 54, 53, 89, 59, 37, 35, 38, 29, 18, 45, 60, 49, 62, 55, 78,
+      96, 29, 22, 24, 13, 14, 11, 11, 18, 12, 12, 30, 52, 52, 44, 28, 28, 20, 56, 40,
+      31, 50, 40, 46, 42, 29, 19, 36, 25, 22, 17, 19, 26, 30, 20, 15, 21, 11, 8, 8,
+      19, 5, 8, 8, 11, 11, 8, 3, 9, 5, 4, 7, 3, 6, 3, 5, 4, 5, 6
+    ];
+
+    function urlVerset(surah, ayah) {
+      const s = String(surah).padStart(3, '0');
+      const a = String(ayah).padStart(3, '0');
+      return `https://cdn.jsdelivr.net/gh/mfeti/quran-audio@v1.0.0/saad-al-ghamdi/${s}/${a}.mp3`;
+    }
+
+    // Charger et lire une sourate (verset par verset)
+    function jouerSourate(num) {
+      const total = nbVersets[num];
+      if (!total) return;
+      versets = [];
+      for (let i = 1; i <= total; i++) {
+        versets.push(urlVerset(num, i));
+      }
+      indexVerset = 0;
+      enLecture = true;
+      btnPausePlay.textContent = "⏸️";
+      statut.textContent = "السورة " + num;
+      vibrer(200);
+      jouerVersetCourant();
+    }
+
+    function jouerVersetCourant() {
+      if (indexVerset >= versets.length) {
+        // Fin de la sourate
+        enLecture = false;
+        btnPausePlay.textContent = "▶️";
+        statut.textContent = "انتهت السورة";
+        vibrer([100,100,100]);
+        return;
+      }
+      audio.src = versets[indexVerset];
+      audio.play().catch(() => {
+        statut.textContent = "خطأ في التحميل";
+        vibrer([100,50,100]);
+      });
+    }
+
+    audio.addEventListener('ended', () => {
+      if (enLecture) {
+        indexVerset++;
+        jouerVersetCourant();
+      }
+    });
+
+    // Reconnaissance vocale
+    const Reconnaissance = window.SpeechRecognition || window.webkitSpeechRecognition;
+    let reco = null;
+
+    if (Reconnaissance) {
+      reco = new Reconnaissance();
+      reco.lang = 'ar-SA';
+      reco.interimResults = false;
+      reco.maxAlternatives = 5;
+
+      reco.onresult = (e) => {
+        let trouve = null;
+        let meilleurTexte = "";
+
+        for (let i = 0; i < e.results[0].length; i++) {
+          const brut = e.results[0][i].transcript;
+          const t = normaliser(brut);
+          if (i === 0) meilleurTexte = brut;
+
+          for (const nom in sourates) {
+            if (t.includes(nom)) {
+              trouve = sourates[nom];
+              break;
+            }
+          }
+          if (trouve) break;
+        }
+
+        statut.textContent = "سمعت: " + meilleurTexte;
+
+        if (trouve) {
+          jouerSourate(trouve);
+        } else if (normaliser(meilleurTexte).includes('ايقاف') || normaliser(meilleurTexte).includes('توقف') || normaliser(meilleurTexte).includes('قف')) {
+          arreter();
+        } else {
+          vibrer([100,50,100]);
+        }
+      };
+
+      reco.onerror = () => {
+        statut.textContent = "لم أسمع";
+        vibrer([100,50,100]);
+      };
+    }
+
+    // Bouton rouge : lancer le micro (juste vibration, pas de voix)
+    btnEcouter.addEventListener('click', () => {
+      vibrer(150);
+      if (reco) reco.start();
+      else statut.textContent = "التعرف غير متوفر";
+    });
+
+    // Bouton blanc : Pause / Play
+    btnPausePlay.addEventListener('click', () => {
+      vibrer(100);
+      if (!audio.src) return;
+      if (audio.paused) {
+        audio.play();
+        enLecture = true;
+        btnPausePlay.textContent = "⏸️";
+      } else {
+        audio.pause();
+        btnPausePlay.textContent = "▶️";
+      }
+    });
+
+    // Bouton vert : Arrêter (juste vibration)
+    function arreter() {
+      audio.pause();
+      audio.currentTime = 0;
+      enLecture = false;
+      versets = [];
+      indexVerset = 0;
+      btnPausePlay.textContent = "▶️";
+      statut.textContent = "جاهز";
+      vibrer([50,50,50]);
+    }
+
+    btnStop.addEventListener('click', arreter);
+  </script>
+
+</body>
+</html>
