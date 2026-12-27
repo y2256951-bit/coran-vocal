@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Coran Vocal</title>
+  <style>
+    body {
+      font-family: sans-serif;
+      background: #000;
+      color: #fff;
+      text-align: center;
+      padding: 2rem;
+      font-size: 1.5rem;
+    }
+    button {
+      display: block;
+      width: 90%;
+      margin: 1rem auto;
+      padding: 1.5rem;
+      font-size: 1.5rem;
+      border-radius: 12px;
+      border: none;
+      background: #1e7d3a;
+      color: white;
+    }
+    button:active { background: #145c2a; }
+  </style>
+</head>
+<body>
+
+  <h1>Coran Vocal</h1>
+
+  <button id="btnEcouter">🎤 Écouter ma demande</button>
+  <button id="btnStop">⏹️ Arrêter</button>
+
+  <p id="statut" aria-live="assertive">Prêt.</p>
+
+  <audio id="audio" preload="none"></audio>
+
+  <script>
+    // --- Référence aux éléments ---
+    const btnEcouter = document.getElementById('btnEcouter');
+    const btnStop    = document.getElementById('btnStop');
+    const statut     = document.getElementById('statut');
+    const audio      = document.getElementById('audio');
+
+    // --- Vibrer (retour tactile) ---
+    function vibrer(motif) {
+      if (navigator.vibrate) navigator.vibrate(motif);
+    }
+
+    // --- Annoncer un message à voix haute ---
+    function annoncer(texte) {
+      statut.textContent = texte;
+      const u = new SpeechSynthesisUtterance(texte);
+      u.lang = 'fr-FR';
+      speechSynthesis.speak(u);
+    }
+
+    // --- Base de données simple des sourates ---
+    // (pour la v1, on met juste 3 sourates pour tester)
+    const sourates = {
+      "fatiha": 1,
+      "ikhlas": 112,
+      "falaq": 113
+    };
+
+    // --- Construire l'URL audio d'une sourate (récitateur Mishary) ---
+    // Source : everyayah.com — un mp3 par sourate complète
+    function urlSourate(numero) {
+      const n = String(numero).padStart(3, '0');
+      return `https://download.quranicaudio.com/quran/mishaari_raashid_al_3afaasee/${n}.mp3`;
+    }
+
+    // --- Jouer une sourate ---
+    function jouerSourate(nom) {
+      const num = sourates[nom];
+      if (!num) {
+        annoncer("Je ne connais pas cette sourate.");
+        vibrer([100, 50, 100]);
+        return;
+      }
+      audio.src = urlSourate(num);
+      audio.play();
+      annoncer("Lecture de la sourate " + nom);
+      vibrer(200);
+    }
+
+    // --- Reconnaissance vocale ---
+    const Reconnaissance = window.SpeechRecognition || window.webkitSpeechRecognition;
+    let reco = null;
+
+    if (Reconnaissance) {
+      reco = new Reconnaissance();
+      reco.lang = 'fr-FR';
+      reco.interimResults = false;
+      reco.maxAlternatives = 1;
+
+      reco.onresult = (e) => {
+        const texte = e.results[0][0].transcript.toLowerCase();
+        statut.textContent = "J'ai entendu : " + texte;
+        vibrer(100);
+
+        // Analyse très simple
+        if (texte.includes('fatiha'))       jouerSourate('fatiha');
+        else if (texte.includes('ikhlas'))  jouerSourate('ikhlas');
+        else if (texte.includes('falaq'))   jouerSourate('falaq');
+        else if (texte.includes('arrêter') || texte.includes('stop')) {
+          audio.pause();
+          annoncer("Arrêté.");
+          vibrer([50,50,50]);
+        }
+        else annoncer("Je n'ai pas compris.");
+      };
+
+      reco.onerror = () => {
+        annoncer("Je n'ai pas entendu. Réessayez.");
+        vibrer([100,50,100]);
+      };
+    } else {
+      annoncer("La reconnaissance vocale n'est pas disponible sur ce navigateur.");
+    }
+
+    // --- Boutons ---
+    btnEcouter.addEventListener('click', () => {
+      vibrer(150);
+      if (reco) reco.start();
+      else annoncer("Reconnaissance vocale indisponible.");
+    });
+
+    btnStop.addEventListener('click', () => {
+      vibrer(150);
+      audio.pause();
+      annoncer("Arrêté.");
+    });
+
+    // --- Annonce de bienvenue au chargement ---
+    window.addEventListener('load', () => {
+      annoncer("Bienvenue dans Coran Vocal. Appuyez sur le bouton vert pour parler.");
+    });
+  </script>
+
+</body>
+</html>
