@@ -8,7 +8,6 @@
   <meta name="theme-color" content="#000000">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black">
   <link rel="apple-touch-icon" href="icon.svg">
   <style>
     body {
@@ -39,7 +38,6 @@
       border-radius: 18px;
       cursor: pointer;
       -webkit-tap-highlight-color: transparent;
-      transition: background 0.2s, opacity 0.2s;
     }
     #btnEcouter {
       background: #c62828;
@@ -77,7 +75,7 @@
       min-height: 1.5rem;
       margin: 0.3rem 0;
     }
-    #btnInstall, #btnDownloadAll {
+    #btnInstall {
       display: none;
       background: #1565c0;
       padding: 1.2rem;
@@ -100,18 +98,16 @@
   </div>
 
   <div class="bas">
-    <button id="btnDownloadAll">📥 Télécharger tout le Coran hors ligne</button>
     <button id="btnStop">⏹️ إيقاف</button>
   </div>
 
-  <audio id="audio" preload="auto" playsinline></audio>
+  <audio id="audio" preload="none" playsinline></audio>
 
   <script>
     const btnEcouter = document.getElementById('btnEcouter');
     const btnPausePlay = document.getElementById('btnPausePlay');
     const btnStop = document.getElementById('btnStop');
     const btnInstall = document.getElementById('btnInstall');
-    const btnDownloadAll = document.getElementById('btnDownloadAll');
     const statut = document.getElementById('statut');
     const audio = document.getElementById('audio');
 
@@ -122,102 +118,48 @@
     let sourateActuelle = 0;
     let ecouteActive = false;
 
-    // --- Base de données IndexedDB pour audio hors ligne ---
+    // --- IndexedDB pour le cache hors ligne (1 sourate à la fois, sans bloquer) ---
     const DB_NAME = 'coran-vocal-audio';
     const STORE_NAME = 'versets';
     let db = null;
+    const cacheBlobs = new Map(); // cache mémoire pour éviter les blocages
 
     function ouvrirDB() {
-      return new Promise((resolve, reject) => {
-        const req = indexedDB.open(DB_NAME, 1);
-        req.onupgradeneeded = () => {
-          req.result.createObjectStore(STORE_NAME);
-        };
-        req.onsuccess = () => { db = req.result; resolve(db); };
-        req.onerror = () => reject(req.error);
+      return new Promise((resolve) => {
+        try {
+          const req = indexedDB.open(DB_NAME, 1);
+          req.onupgradeneeded = () => req.result.createObjectStore(STORE_NAME);
+          req.onsuccess = () => { db = req.result; resolve(); };
+          req.onerror = () => resolve();
+        } catch (e) { resolve(); }
       });
     }
 
-    function stockerAudio(cle, blob) {
-      return new Promise((resolve, reject) => {
-        if (!db) return reject('DB non ouverte');
+    function stockerBlob(cle, blob) {
+      if (!db) return;
+      try {
         const tx = db.transaction(STORE_NAME, 'readwrite');
         tx.objectStore(STORE_NAME).put(blob, cle);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
-      });
+      } catch (e) {}
     }
 
-    function lireAudio(cle) {
+    function lireBlob(cle) {
       return new Promise((resolve) => {
         if (!db) return resolve(null);
-        const tx = db.transaction(STORE_NAME, 'readonly');
-        const req = tx.objectStore(STORE_NAME).get(cle);
-        req.onsuccess = () => resolve(req.result || null);
-        req.onerror = () => resolve(null);
+        try {
+          const tx = db.transaction(STORE_NAME, 'readonly');
+          const req = tx.objectStore(STORE_NAME).get(cle);
+          req.onsuccess = () => resolve(req.result || null);
+          req.onerror = () => resolve(null);
+        } catch (e) { resolve(null); }
       });
     }
 
-    // Télécharger et stocker un verset (avec vibration à la fin du téléchargement d'une sourate)
-    async function telechargerVerset(surah, ayah) {
-      const cle = `${surah}-${ayah}`;
-      const deja = await lireAudio(cle);
-      if (deja) return;
-
-      const url = urlVerset(surah, ayah);
-      try {
-        const resp = await fetch(url);
-        if (!resp.ok) return;
-        const blob = await resp.blob();
-        await stockerAudio(cle, blob);
-      } catch (e) { /* hors ligne ou erreur réseau : on ignore */ }
+    function vibrer(motif) {
+      try { if (navigator.vibrate) navigator.vibrate(motif); } catch (e) {}
     }
 
-    // Télécharger une sourate entière en arrière-plan (une fois)
-    async function telechargerSourate(num) {
-      const total = nbVersets[num];
-      if (!total) return;
-      statut.textContent = "جاري التحميل...";
-      for (let i = 1; i <= total; i++) {
-        await telechargerVerset(num, i);
-      }
-      statut.textContent = "جاهز";
-      vibrer([100, 100, 100]);
-    }
-
-    // Lire un verset : d'abord depuis IndexedDB, sinon depuis le CDN (et on stocke)
-    async function jouerVersetCourant() {
-      if (indexVerset >= versets.length) {
-        enLecture = false;
-        btnPausePlay.textContent = "▶️";
-        statut.textContent = "انتهت السورة";
-        vibrer([100,100,100]);
-        libererWakeLock();
-        return;
-      }
-
-      const cle = `${sourateActuelle}-${indexVerset + 1}`;
-      let blob = await lireAudio(cle);
-      let srcUrl;
-
-      if (blob) {
-        srcUrl = URL.createObjectURL(blob);
-      } else {
-        srcUrl = versets[indexVerset];
-        // Tenter de télécharger en arrière-plan pour la prochaine fois
-        telechargerVerset(sourateActuelle, indexVerset + 1);
-      }
-
-      audio.src = srcUrl;
-      mettreAJourMediaSession(sourateActuelle, indexVerset + 1);
-
-      audio.play().catch(() => {
-        statut.textContent = "خطأ في التحميل";
-        vibrer([100,50,100]);
-      });
-    }
-
-    // --- Installation PWA ---
+    // --- Service Worker ---
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => {
         navigator.serviceWorker.register('sw.js').catch(() => {});
@@ -230,7 +172,6 @@
       deferredPrompt = e;
       btnInstall.style.display = 'block';
     });
-
     btnInstall.addEventListener('click', async () => {
       vibrer(150);
       if (!deferredPrompt) return;
@@ -240,22 +181,13 @@
       btnInstall.style.display = 'none';
     });
 
-    // --- Wake Lock ---
     async function demanderWakeLock() {
-      try {
-        if ('wakeLock' in navigator) {
-          wakeLock = await navigator.wakeLock.request('screen');
-        }
-      } catch (e) {}
+      try { if ('wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {}
     }
     function libererWakeLock() {
-      if (wakeLock) {
-        wakeLock.release().catch(() => {});
-        wakeLock = null;
-      }
+      if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
     }
 
-    // --- Media Session ---
     function mettreAJourMediaSession(sourate, verset) {
       if ('mediaSession' in navigator) {
         navigator.mediaSession.metadata = new MediaMetadata({
@@ -263,28 +195,18 @@
           artist: 'سعد الغامدي',
           album: 'القرآن الكريم'
         });
-        navigator.mediaSession.setActionHandler('play', () => {
-          audio.play();
-          btnPausePlay.textContent = "⏸️";
-        });
-        navigator.mediaSession.setActionHandler('pause', () => {
-          audio.pause();
-          btnPausePlay.textContent = "▶️";
-        });
+        navigator.mediaSession.setActionHandler('play', () => { audio.play(); btnPausePlay.textContent = "⏸️"; });
+        navigator.mediaSession.setActionHandler('pause', () => { audio.pause(); btnPausePlay.textContent = "▶️"; });
         navigator.mediaSession.setActionHandler('stop', arreter);
       }
     }
 
     function normaliser(str) {
-      return str
-        .toLowerCase()
+      return str.toLowerCase()
         .replace(/[\u064B-\u065F\u0670]/g, '')
-        .replace(/[أإآٱ]/g, 'ا')
-        .replace(/ة/g, 'ه')
-        .replace(/ى/g, 'ي')
+        .replace(/[أإآٱ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي')
         .replace(/[^\u0600-\u06FFa-z\s]/g, '')
-        .replace(/\s+/g, ' ')
-        .trim();
+        .replace(/\s+/g, ' ').trim();
     }
 
     const sourates = {
@@ -297,107 +219,54 @@
       "اعراف": 7, "الاعراف": 7, "araf": 7,
       "انفال": 8, "الانفال": 8, "anfal": 8,
       "توبه": 9, "التوبه": 9, "tawba": 9,
-      "يونس": 10, "younes": 10,
-      "هود": 11, "hud": 11,
-      "يوسف": 12, "youssef": 12,
-      "رعد": 13, "الرعد": 13, "rad": 13,
-      "ابراهيم": 14, "ibrahim": 14,
-      "حجر": 15, "الحجر": 15, "hijr": 15,
-      "نحل": 16, "النحل": 16, "nahl": 16,
-      "اسراء": 17, "isra": 17,
-      "كهف": 18, "الكهف": 18, "kahf": 18,
-      "مريم": 19, "maryam": 19,
-      "طه": 20, "taha": 20,
-      "انبياء": 21, "anbiya": 21,
-      "حج": 22, "الحج": 22, "hajj": 22,
-      "مؤمنون": 23, "muminun": 23,
-      "نور": 24, "النور": 24, "nour": 24,
-      "فرقان": 25, "furqan": 25,
-      "شعراء": 26, "shuara": 26,
-      "نمل": 27, "النمل": 27, "naml": 27,
-      "قصص": 28, "qasas": 28,
-      "عنكبوت": 29, "ankabut": 29,
-      "روم": 30, "rum": 30,
-      "لقمان": 31, "luqman": 31,
-      "السجده": 32, "sajda": 32,
-      "احزاب": 33, "ahzab": 33,
-      "سبا": 34, "saba": 34,
-      "فاطر": 35, "fatir": 35,
+      "يونس": 10, "younes": 10, "هود": 11, "hud": 11, "يوسف": 12, "youssef": 12,
+      "رعد": 13, "الرعد": 13, "rad": 13, "ابراهيم": 14, "ibrahim": 14,
+      "حجر": 15, "الحجر": 15, "hijr": 15, "نحل": 16, "النحل": 16, "nahl": 16,
+      "اسراء": 17, "isra": 17, "كهف": 18, "الكهف": 18, "kahf": 18,
+      "مريم": 19, "maryam": 19, "طه": 20, "taha": 20, "انبياء": 21, "anbiya": 21,
+      "حج": 22, "الحج": 22, "hajj": 22, "مؤمنون": 23, "muminun": 23,
+      "نور": 24, "النور": 24, "nour": 24, "فرقان": 25, "furqan": 25,
+      "شعراء": 26, "shuara": 26, "نمل": 27, "النمل": 27, "naml": 27,
+      "قصص": 28, "qasas": 28, "عنكبوت": 29, "ankabut": 29, "روم": 30, "rum": 30,
+      "لقمان": 31, "luqman": 31, "السجده": 32, "sajda": 32, "احزاب": 33, "ahzab": 33,
+      "سبا": 34, "saba": 34, "فاطر": 35, "fatir": 35,
       "يس": 36, "ياسين": 36, "yassine": 36, "yasin": 36,
-      "صافات": 37, "saffat": 37,
-      "ص": 38, "sad": 38,
-      "الزمر": 39, "zumar": 39,
-      "غافر": 40, "ghafir": 40,
-      "فصلت": 41, "fussilat": 41,
-      "الشوري": 42, "shura": 42,
-      "زخرف": 43, "zukhruf": 43,
-      "الدخان": 44, "dukhan": 44,
-      "الجاثيه": 45, "jathiya": 45,
-      "الاحقاف": 46, "ahqaf": 46,
-      "محمد": 47, "muhammad": 47,
-      "الفتح": 48, "fath": 48,
-      "الحجرات": 49, "hujurat": 49,
-      "ق": 50, "qaf": 50,
-      "الذاريات": 51, "dhariyat": 51,
-      "الطور": 52, "tur": 52,
-      "النجم": 53, "najm": 53,
-      "القمر": 54, "qamar": 54,
-      "الرحمن": 55, "rahman": 55,
-      "الواقعه": 56, "waqia": 56,
-      "الحديد": 57, "hadid": 57,
-      "المجادله": 58, "mujadila": 58,
-      "الحشر": 59, "حشر": 59, "hashr": 59,
-      "الممتحنه": 60, "mumtahana": 60,
-      "الصف": 61, "saff": 61,
-      "الجمعه": 62, "jumua": 62,
-      "المنافقون": 63, "munafiqun": 63,
-      "التغابن": 64, "taghabun": 64,
-      "الطلاق": 65, "talaq": 65,
-      "التحريم": 66, "tahrim": 66,
-      "الملك": 67, "ملك": 67, "mulk": 67,
-      "القلم": 68, "qalam": 68,
-      "الحاقه": 69, "haqqa": 69,
-      "المعارج": 70, "maarij": 70,
-      "نوح": 71, "nuh": 71,
-      "الجن": 72, "jinn": 72,
-      "المزمل": 73, "muzzammil": 73,
-      "المدثر": 74, "muddathir": 74,
-      "القيامه": 75, "qiyama": 75,
-      "الانسان": 76, "insan": 76,
-      "المرسلات": 77, "mursalat": 77,
-      "النبأ": 78, "النبا": 78, "naba": 78,
-      "النازعات": 79, "naziat": 79,
-      "عبس": 80, "abasa": 80,
-      "التكوير": 81, "takwir": 81,
-      "الانفطار": 82, "infitar": 82,
-      "المطففين": 83, "mutaffifin": 83,
-      "الانشقاق": 84, "inshiqaq": 84,
-      "البروج": 85, "buruj": 85,
-      "الطارق": 86, "tariq": 86,
-      "الاعلي": 87, "ala": 87,
-      "الغاشيه": 88, "ghashiya": 88,
-      "الفجر": 89, "fajr": 89,
-      "البلد": 90, "balad": 90,
-      "الشمس": 91, "shams": 91,
-      "الليل": 92, "layl": 92,
-      "الضحي": 93, "duha": 93,
-      "الشرح": 94, "الانشراح": 94, "sharh": 94,
-      "التين": 95, "tin": 95,
-      "العلق": 96, "alaq": 96,
-      "القدر": 97, "qadr": 97,
-      "البينه": 98, "bayyina": 98,
-      "الزلزله": 99, "zalzala": 99,
-      "العاديات": 100, "adiyat": 100,
-      "القارعه": 101, "qaria": 101,
-      "التكاثر": 102, "takathur": 102,
-      "العصر": 103, "asr": 103,
-      "الهمزه": 104, "humaza": 104,
-      "الفيل": 105, "fil": 105,
-      "قريش": 106, "quraysh": 106,
-      "الماعون": 107, "maun": 107,
-      "الكوثر": 108, "kawthar": 108,
-      "الكافرون": 109, "kafirun": 109,
-      "النصر": 110, "nasr": 110,
+      "صافات": 37, "saffat": 37, "ص": 38, "sad": 38, "الزمر": 39, "zumar": 39,
+      "غافر": 40, "ghafir": 40, "فصلت": 41, "fussilat": 41,
+      "الشوري": 42, "shura": 42, "زخرف": 43, "zukhruf": 43,
+      "الدخان": 44, "dukhan": 44, "الجاثيه": 45, "jathiya": 45,
+      "الاحقاف": 46, "ahqaf": 46, "محمد": 47, "muhammad": 47,
+      "الفتح": 48, "fath": 48, "الحجرات": 49, "hujurat": 49, "ق": 50, "qaf": 50,
+      "الذاريات": 51, "dhariyat": 51, "الطور": 52, "tur": 52,
+      "النجم": 53, "najm": 53, "القمر": 54, "qamar": 54,
+      "الرحمن": 55, "rahman": 55, "الواقعه": 56, "waqia": 56,
+      "الحديد": 57, "hadid": 57, "المجادله": 58, "mujadila": 58,
+      "الحشر": 59, "حشر": 59, "hashr": 59, "الممتحنه": 60, "mumtahana": 60,
+      "الصف": 61, "saff": 61, "الجمعه": 62, "jumua": 62,
+      "المنافقون": 63, "munafiqun": 63, "التغابن": 64, "taghabun": 64,
+      "الطلاق": 65, "talaq": 65, "التحريم": 66, "tahrim": 66,
+      "الملك": 67, "ملك": 67, "mulk": 67, "القلم": 68, "qalam": 68,
+      "الحاقه": 69, "haqqa": 69, "المعارج": 70, "maarij": 70,
+      "نوح": 71, "nuh": 71, "الجن": 72, "jinn": 72,
+      "المزمل": 73, "muzzammil": 73, "المدثر": 74, "muddathir": 74,
+      "القيامه": 75, "qiyama": 75, "الانسان": 76, "insan": 76,
+      "المرسلات": 77, "mursalat": 77, "النبأ": 78, "النبا": 78, "naba": 78,
+      "النازعات": 79, "naziat": 79, "عبس": 80, "abasa": 80,
+      "التكوير": 81, "takwir": 81, "الانفطار": 82, "infitar": 82,
+      "المطففين": 83, "mutaffifin": 83, "الانشقاق": 84, "inshiqaq": 84,
+      "البروج": 85, "buruj": 85, "الطارق": 86, "tariq": 86,
+      "الاعلي": 87, "ala": 87, "الغاشيه": 88, "ghashiya": 88,
+      "الفجر": 89, "fajr": 89, "البلد": 90, "balad": 90,
+      "الشمس": 91, "shams": 91, "الليل": 92, "layl": 92,
+      "الضحي": 93, "duha": 93, "الشرح": 94, "الانشراح": 94, "sharh": 94,
+      "التين": 95, "tin": 95, "العلق": 96, "alaq": 96,
+      "القدر": 97, "qadr": 97, "البينه": 98, "bayyina": 98,
+      "الزلزله": 99, "zalzala": 99, "العاديات": 100, "adiyat": 100,
+      "القارعه": 101, "qaria": 101, "التكاثر": 102, "takathur": 102,
+      "العصر": 103, "asr": 103, "الهمزه": 104, "humaza": 104,
+      "الفيل": 105, "fil": 105, "قريش": 106, "quraysh": 106,
+      "الماعون": 107, "maun": 107, "الكوثر": 108, "kawthar": 108,
+      "الكافرون": 109, "kafirun": 109, "النصر": 110, "nasr": 110,
       "المسد": 111, "اللهب": 111, "masad": 111,
       "الاخلاص": 112, "اخلاص": 112, "ikhlas": 112,
       "الفلق": 113, "فلق": 113, "falaq": 113,
@@ -417,6 +286,61 @@
       const s = String(surah).padStart(3, '0');
       const a = String(ayah).padStart(3, '0');
       return `https://cdn.jsdelivr.net/gh/mfeti/quran-audio@v1.0.0/saad-al-ghamdi/${s}/${a}.mp3`;
+    }
+
+    // Lecture fluide : lit le verset courant, et précharge le suivant
+    async function jouerVersetCourant() {
+      if (indexVerset >= versets.length) {
+        enLecture = false;
+        btnPausePlay.textContent = "▶️";
+        statut.textContent = "انتهت السورة";
+        vibrer([100,100,100]);
+        libererWakeLock();
+        return;
+      }
+
+      const cle = `${sourateActuelle}-${indexVerset + 1}`;
+      let srcUrl = versets[indexVerset];
+
+      // Vérifier si le verset est déjà en cache mémoire
+      if (cacheBlobs.has(cle)) {
+        srcUrl = URL.createObjectURL(cacheBlobs.get(cle));
+      } else {
+        // Tenter de lire depuis IndexedDB sans bloquer
+        const blob = await lireBlob(cle);
+        if (blob) {
+          cacheBlobs.set(cle, blob);
+          srcUrl = URL.createObjectURL(blob);
+        }
+      }
+
+      audio.src = srcUrl;
+      mettreAJourMediaSession(sourateActuelle, indexVerset + 1);
+
+      audio.play().catch(() => {
+        statut.textContent = "خطأ في التحميل";
+        vibrer([100,50,100]);
+      });
+
+      // Précharger le verset suivant (sans bloquer l'écran)
+      prechargerVerset(indexVerset + 1);
+    }
+
+    // Précharger un verset en arrière-plan (sans bloquer l'écran)
+    function prechargerVerset(index) {
+      if (index >= versets.length) return;
+      const cle = `${sourateActuelle}-${index + 1}`;
+      if (cacheBlobs.has(cle)) return;
+
+      const url = versets[index];
+      fetch(url).then(resp => {
+        if (resp.ok) return resp.blob();
+      }).then(blob => {
+        if (blob) {
+          cacheBlobs.set(cle, blob);
+          stockerBlob(cle, blob);
+        }
+      }).catch(() => {});
     }
 
     function jouerSourate(num) {
@@ -489,10 +413,7 @@
     }
 
     btnEcouter.addEventListener('click', () => {
-      if (ecouteActive) {
-        vibrer([50, 50, 50]);
-        return;
-      }
+      if (ecouteActive) { vibrer([50,50,50]); return; }
       vibrer(200);
       if (enLecture && !audio.paused) {
         audio.pause();
@@ -529,9 +450,7 @@
 
     function arreter() {
       vibrer([50,50,50]);
-      if (ecouteActive && reco) {
-        try { reco.stop(); } catch (e) {}
-      }
+      if (ecouteActive && reco) { try { reco.stop(); } catch (e) {} }
       ecouteActive = false;
       btnEcouter.classList.remove('inactif');
       audio.pause();
@@ -546,22 +465,8 @@
 
     btnStop.addEventListener('click', arreter);
 
-    // Télécharger tout le Coran (bouton caché par défaut)
-    btnDownloadAll.addEventListener('click', async () => {
-      vibrer(150);
-      statut.textContent = "جاري تحميل القرآن كاملاً...";
-      for (let s = 1; s <= 114; s++) {
-        await telechargerSourate(s);
-      }
-      statut.textContent = "تم تحميل القرآن كاملاً";
-      vibrer([200,100,200]);
-    });
-
-    // Initialisation
     window.addEventListener('load', async () => {
       await ouvrirDB();
-      // Afficher le bouton "télécharger tout" si l'utilisateur est en ligne
-      if (navigator.onLine) btnDownloadAll.style.display = 'block';
     });
   </script>
 
