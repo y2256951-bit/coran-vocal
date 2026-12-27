@@ -47,21 +47,16 @@
       font-size: 1.8rem;
     }
     #btnEcouter:active { background: #8e0000; }
-
-    /* État désactivé : bouton rouge inactif pendant l'écoute */
     #btnEcouter.inactif {
       background: #555555;
       opacity: 0.6;
-      pointer-events: auto; /* on garde le clic pour pouvoir vibrer d'avertissement */
     }
-
     #btnStop {
       background: #1e7d3a;
       padding: 2.1rem;
       font-size: 1.8rem;
     }
     #btnStop:active { background: #145c2a; }
-
     #btnPausePlay {
       background: #ffffff;
       color: #000;
@@ -77,13 +72,12 @@
       border: 4px solid #cccccc;
     }
     #btnPausePlay:active { background: #dddddd; }
-
     #statut {
       font-size: 1.1rem;
       min-height: 1.5rem;
       margin: 0.3rem 0;
     }
-    #btnInstall {
+    #btnInstall, #btnDownloadAll {
       display: none;
       background: #1565c0;
       padding: 1.2rem;
@@ -106,6 +100,7 @@
   </div>
 
   <div class="bas">
+    <button id="btnDownloadAll">📥 Télécharger tout le Coran hors ligne</button>
     <button id="btnStop">⏹️ إيقاف</button>
   </div>
 
@@ -116,6 +111,7 @@
     const btnPausePlay = document.getElementById('btnPausePlay');
     const btnStop = document.getElementById('btnStop');
     const btnInstall = document.getElementById('btnInstall');
+    const btnDownloadAll = document.getElementById('btnDownloadAll');
     const statut = document.getElementById('statut');
     const audio = document.getElementById('audio');
 
@@ -126,13 +122,102 @@
     let sourateActuelle = 0;
     let ecouteActive = false;
 
-    function vibrer(motif) {
-      try {
-        if (navigator.vibrate) navigator.vibrate(motif);
-      } catch (e) {}
+    // --- Base de données IndexedDB pour audio hors ligne ---
+    const DB_NAME = 'coran-vocal-audio';
+    const STORE_NAME = 'versets';
+    let db = null;
+
+    function ouvrirDB() {
+      return new Promise((resolve, reject) => {
+        const req = indexedDB.open(DB_NAME, 1);
+        req.onupgradeneeded = () => {
+          req.result.createObjectStore(STORE_NAME);
+        };
+        req.onsuccess = () => { db = req.result; resolve(db); };
+        req.onerror = () => reject(req.error);
+      });
     }
 
-    // --- Service Worker + Installation auto ---
+    function stockerAudio(cle, blob) {
+      return new Promise((resolve, reject) => {
+        if (!db) return reject('DB non ouverte');
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        tx.objectStore(STORE_NAME).put(blob, cle);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    }
+
+    function lireAudio(cle) {
+      return new Promise((resolve) => {
+        if (!db) return resolve(null);
+        const tx = db.transaction(STORE_NAME, 'readonly');
+        const req = tx.objectStore(STORE_NAME).get(cle);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => resolve(null);
+      });
+    }
+
+    // Télécharger et stocker un verset (avec vibration à la fin du téléchargement d'une sourate)
+    async function telechargerVerset(surah, ayah) {
+      const cle = `${surah}-${ayah}`;
+      const deja = await lireAudio(cle);
+      if (deja) return;
+
+      const url = urlVerset(surah, ayah);
+      try {
+        const resp = await fetch(url);
+        if (!resp.ok) return;
+        const blob = await resp.blob();
+        await stockerAudio(cle, blob);
+      } catch (e) { /* hors ligne ou erreur réseau : on ignore */ }
+    }
+
+    // Télécharger une sourate entière en arrière-plan (une fois)
+    async function telechargerSourate(num) {
+      const total = nbVersets[num];
+      if (!total) return;
+      statut.textContent = "جاري التحميل...";
+      for (let i = 1; i <= total; i++) {
+        await telechargerVerset(num, i);
+      }
+      statut.textContent = "جاهز";
+      vibrer([100, 100, 100]);
+    }
+
+    // Lire un verset : d'abord depuis IndexedDB, sinon depuis le CDN (et on stocke)
+    async function jouerVersetCourant() {
+      if (indexVerset >= versets.length) {
+        enLecture = false;
+        btnPausePlay.textContent = "▶️";
+        statut.textContent = "انتهت السورة";
+        vibrer([100,100,100]);
+        libererWakeLock();
+        return;
+      }
+
+      const cle = `${sourateActuelle}-${indexVerset + 1}`;
+      let blob = await lireAudio(cle);
+      let srcUrl;
+
+      if (blob) {
+        srcUrl = URL.createObjectURL(blob);
+      } else {
+        srcUrl = versets[indexVerset];
+        // Tenter de télécharger en arrière-plan pour la prochaine fois
+        telechargerVerset(sourateActuelle, indexVerset + 1);
+      }
+
+      audio.src = srcUrl;
+      mettreAJourMediaSession(sourateActuelle, indexVerset + 1);
+
+      audio.play().catch(() => {
+        statut.textContent = "خطأ في التحميل";
+        vibrer([100,50,100]);
+      });
+    }
+
+    // --- Installation PWA ---
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => {
         navigator.serviceWorker.register('sw.js').catch(() => {});
@@ -169,11 +254,6 @@
         wakeLock = null;
       }
     }
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible' && enLecture) {
-        demanderWakeLock();
-      }
-    });
 
     // --- Media Session ---
     function mettreAJourMediaSession(sourate, verset) {
@@ -356,23 +436,6 @@
       jouerVersetCourant();
     }
 
-    function jouerVersetCourant() {
-      if (indexVerset >= versets.length) {
-        enLecture = false;
-        btnPausePlay.textContent = "▶️";
-        statut.textContent = "انتهت السورة";
-        vibrer([100,100,100]);
-        libererWakeLock();
-        return;
-      }
-      audio.src = versets[indexVerset];
-      mettreAJourMediaSession(sourateActuelle, indexVerset + 1);
-      audio.play().catch(() => {
-        statut.textContent = "خطأ في التحميل";
-        vibrer([100,50,100]);
-      });
-    }
-
     audio.addEventListener('ended', () => {
       if (enLecture) {
         indexVerset++;
@@ -425,23 +488,16 @@
       };
     }
 
-    // --- Bouton ROUGE : lancer l'écoute ---
     btnEcouter.addEventListener('click', () => {
-      // Si l'écoute est déjà active, le bouton rouge est inactif : vibration d'avertissement uniquement
       if (ecouteActive) {
         vibrer([50, 50, 50]);
         return;
       }
-
-      // Vibration immédiate de lancement
       vibrer(200);
-
-      // Arrêter la lecture en cours pour libérer le micro
       if (enLecture && !audio.paused) {
         audio.pause();
         btnPausePlay.textContent = "▶️";
       }
-
       if (reco) {
         try {
           reco.start();
@@ -471,18 +527,13 @@
       }
     });
 
-    // --- Bouton VERT : arrêter l'écoute (et la lecture) ---
     function arreter() {
       vibrer([50,50,50]);
-
-      // Arrêter la reconnaissance vocale si active
       if (ecouteActive && reco) {
         try { reco.stop(); } catch (e) {}
       }
       ecouteActive = false;
       btnEcouter.classList.remove('inactif');
-
-      // Arrêter la lecture audio
       audio.pause();
       audio.currentTime = 0;
       enLecture = false;
@@ -494,6 +545,24 @@
     }
 
     btnStop.addEventListener('click', arreter);
+
+    // Télécharger tout le Coran (bouton caché par défaut)
+    btnDownloadAll.addEventListener('click', async () => {
+      vibrer(150);
+      statut.textContent = "جاري تحميل القرآن كاملاً...";
+      for (let s = 1; s <= 114; s++) {
+        await telechargerSourate(s);
+      }
+      statut.textContent = "تم تحميل القرآن كاملاً";
+      vibrer([200,100,200]);
+    });
+
+    // Initialisation
+    window.addEventListener('load', async () => {
+      await ouvrirDB();
+      // Afficher le bouton "télécharger tout" si l'utilisateur est en ligne
+      if (navigator.onLine) btnDownloadAll.style.display = 'block';
+    });
   </script>
 
 </body>
