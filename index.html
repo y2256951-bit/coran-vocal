@@ -8,6 +8,7 @@
   <meta name="theme-color" content="#000000">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
   <link rel="apple-touch-icon" href="icon.svg">
   <style>
     body {
@@ -38,6 +39,7 @@
       border-radius: 18px;
       cursor: pointer;
       -webkit-tap-highlight-color: transparent;
+      transition: background 0.2s, opacity 0.2s;
     }
     #btnEcouter {
       background: #c62828;
@@ -101,7 +103,7 @@
     <button id="btnStop">⏹️ إيقاف</button>
   </div>
 
-  <audio id="audio" preload="none" playsinline></audio>
+  <audio id="audio" preload="auto" playsinline></audio>
 
   <script>
     const btnEcouter = document.getElementById('btnEcouter');
@@ -118,48 +120,11 @@
     let sourateActuelle = 0;
     let ecouteActive = false;
 
-    // --- IndexedDB pour le cache hors ligne (1 sourate à la fois, sans bloquer) ---
-    const DB_NAME = 'coran-vocal-audio';
-    const STORE_NAME = 'versets';
-    let db = null;
-    const cacheBlobs = new Map(); // cache mémoire pour éviter les blocages
-
-    function ouvrirDB() {
-      return new Promise((resolve) => {
-        try {
-          const req = indexedDB.open(DB_NAME, 1);
-          req.onupgradeneeded = () => req.result.createObjectStore(STORE_NAME);
-          req.onsuccess = () => { db = req.result; resolve(); };
-          req.onerror = () => resolve();
-        } catch (e) { resolve(); }
-      });
-    }
-
-    function stockerBlob(cle, blob) {
-      if (!db) return;
-      try {
-        const tx = db.transaction(STORE_NAME, 'readwrite');
-        tx.objectStore(STORE_NAME).put(blob, cle);
-      } catch (e) {}
-    }
-
-    function lireBlob(cle) {
-      return new Promise((resolve) => {
-        if (!db) return resolve(null);
-        try {
-          const tx = db.transaction(STORE_NAME, 'readonly');
-          const req = tx.objectStore(STORE_NAME).get(cle);
-          req.onsuccess = () => resolve(req.result || null);
-          req.onerror = () => resolve(null);
-        } catch (e) { resolve(null); }
-      });
-    }
-
     function vibrer(motif) {
       try { if (navigator.vibrate) navigator.vibrate(motif); } catch (e) {}
     }
 
-    // --- Service Worker ---
+    // --- Service Worker + Installation PWA ---
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => {
         navigator.serviceWorker.register('sw.js').catch(() => {});
@@ -172,6 +137,7 @@
       deferredPrompt = e;
       btnInstall.style.display = 'block';
     });
+
     btnInstall.addEventListener('click', async () => {
       vibrer(150);
       if (!deferredPrompt) return;
@@ -181,13 +147,18 @@
       btnInstall.style.display = 'none';
     });
 
+    // --- Wake Lock (écran allumé pendant la lecture) ---
     async function demanderWakeLock() {
       try { if ('wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {}
     }
     function libererWakeLock() {
       if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
     }
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && enLecture) demanderWakeLock();
+    });
 
+    // --- Media Session (contrôles sur écran verrouillé) ---
     function mettreAJourMediaSession(sourate, verset) {
       if ('mediaSession' in navigator) {
         navigator.mediaSession.metadata = new MediaMetadata({
@@ -195,8 +166,14 @@
           artist: 'سعد الغامدي',
           album: 'القرآن الكريم'
         });
-        navigator.mediaSession.setActionHandler('play', () => { audio.play(); btnPausePlay.textContent = "⏸️"; });
-        navigator.mediaSession.setActionHandler('pause', () => { audio.pause(); btnPausePlay.textContent = "▶️"; });
+        navigator.mediaSession.setActionHandler('play', () => {
+          audio.play();
+          btnPausePlay.textContent = "⏸️";
+        });
+        navigator.mediaSession.setActionHandler('pause', () => {
+          audio.pause();
+          btnPausePlay.textContent = "▶️";
+        });
         navigator.mediaSession.setActionHandler('stop', arreter);
       }
     }
@@ -288,61 +265,6 @@
       return `https://cdn.jsdelivr.net/gh/mfeti/quran-audio@v1.0.0/saad-al-ghamdi/${s}/${a}.mp3`;
     }
 
-    // Lecture fluide : lit le verset courant, et précharge le suivant
-    async function jouerVersetCourant() {
-      if (indexVerset >= versets.length) {
-        enLecture = false;
-        btnPausePlay.textContent = "▶️";
-        statut.textContent = "انتهت السورة";
-        vibrer([100,100,100]);
-        libererWakeLock();
-        return;
-      }
-
-      const cle = `${sourateActuelle}-${indexVerset + 1}`;
-      let srcUrl = versets[indexVerset];
-
-      // Vérifier si le verset est déjà en cache mémoire
-      if (cacheBlobs.has(cle)) {
-        srcUrl = URL.createObjectURL(cacheBlobs.get(cle));
-      } else {
-        // Tenter de lire depuis IndexedDB sans bloquer
-        const blob = await lireBlob(cle);
-        if (blob) {
-          cacheBlobs.set(cle, blob);
-          srcUrl = URL.createObjectURL(blob);
-        }
-      }
-
-      audio.src = srcUrl;
-      mettreAJourMediaSession(sourateActuelle, indexVerset + 1);
-
-      audio.play().catch(() => {
-        statut.textContent = "خطأ في التحميل";
-        vibrer([100,50,100]);
-      });
-
-      // Précharger le verset suivant (sans bloquer l'écran)
-      prechargerVerset(indexVerset + 1);
-    }
-
-    // Précharger un verset en arrière-plan (sans bloquer l'écran)
-    function prechargerVerset(index) {
-      if (index >= versets.length) return;
-      const cle = `${sourateActuelle}-${index + 1}`;
-      if (cacheBlobs.has(cle)) return;
-
-      const url = versets[index];
-      fetch(url).then(resp => {
-        if (resp.ok) return resp.blob();
-      }).then(blob => {
-        if (blob) {
-          cacheBlobs.set(cle, blob);
-          stockerBlob(cle, blob);
-        }
-      }).catch(() => {});
-    }
-
     function jouerSourate(num) {
       const total = nbVersets[num];
       if (!total) return;
@@ -358,6 +280,23 @@
       vibrer(200);
       demanderWakeLock();
       jouerVersetCourant();
+    }
+
+    function jouerVersetCourant() {
+      if (indexVerset >= versets.length) {
+        enLecture = false;
+        btnPausePlay.textContent = "▶️";
+        statut.textContent = "انتهت السورة";
+        vibrer([100,100,100]);
+        libererWakeLock();
+        return;
+      }
+      audio.src = versets[indexVerset];
+      mettreAJourMediaSession(sourateActuelle, indexVerset + 1);
+      audio.play().catch(() => {
+        statut.textContent = "خطأ في التحميل";
+        vibrer([100,50,100]);
+      });
     }
 
     audio.addEventListener('ended', () => {
@@ -464,10 +403,6 @@
     }
 
     btnStop.addEventListener('click', arreter);
-
-    window.addEventListener('load', async () => {
-      await ouvrirDB();
-    });
   </script>
 
 </body>
