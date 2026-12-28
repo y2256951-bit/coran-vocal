@@ -45,10 +45,7 @@
       font-size: 1.8rem;
     }
     #btnEcouter:active { background: #8e0000; }
-    #btnEcouter.inactif {
-      background: #555555;
-      opacity: 0.6;
-    }
+    #btnEcouter.inactif { background: #555555; opacity: 0.6; }
     #btnStop {
       background: #1e7d3a;
       padding: 2.1rem;
@@ -70,17 +67,10 @@
       border: 4px solid #cccccc;
     }
     #btnPausePlay:active { background: #dddddd; }
-    #statut {
-      font-size: 1.1rem;
-      min-height: 1.5rem;
-      margin: 0.3rem 0;
-    }
+    #statut { font-size: 1.1rem; min-height: 1.5rem; margin: 0.3rem 0; }
     #btnInstall {
-      display: none;
-      background: #1565c0;
-      padding: 1.2rem;
-      font-size: 1.3rem;
-      border-radius: 14px;
+      display: none; background: #1565c0; padding: 1.2rem;
+      font-size: 1.3rem; border-radius: 14px;
     }
   </style>
 </head>
@@ -117,6 +107,7 @@
     let wakeLock = null;
     let sourateActuelle = 0;
     let ecouteActive = false;
+    let modeVersetUnique = false; // mode : lire un seul verset puis s'arrêter
 
     function vibrer(motif) {
       try { if (navigator.vibrate) navigator.vibrate(motif); } catch (e) {}
@@ -156,7 +147,7 @@
     function mettreAJourMediaSession(sourate, verset) {
       if ('mediaSession' in navigator) {
         navigator.mediaSession.metadata = new MediaMetadata({
-          title: 'سورة ' + sourate + ' - آية ' + verset,
+          title: 'سورة ' + sourate + (verset ? ' - آية ' + verset : ''),
           artist: 'سعد الغامدي',
           album: 'القرآن الكريم'
         });
@@ -180,7 +171,6 @@
         .replace(/\s+/g, ' ').trim();
     }
 
-    // --- Sourates ---
     const sourates = {
       "فاتحه": 1, "الفاتحه": 1, "الحمد": 1, "fatiha": 1,
       "بقره": 2, "البقره": 2, "baqara": 2,
@@ -245,24 +235,23 @@
       "الناس": 114, "ناس": 114, "nas": 114
     };
 
-    // --- Versets connus (sans dire le nom de la sourate) ---
-    // Chaque entrée : ce que l'utilisateur dit -> { sourate, verset }
     const versetsConnus = {
-      "ايه الكرسي":       { s: 2, v: 255 },
-      "اية الكرسي":       { s: 2, v: 255 },
-      "الكرسي":           { s: 2, v: 255 },
-      "ايه النور":        { s: 24, v: 35 },
-      "ايه الدين":        { s: 2, v: 282 },
-      "خواتيم البقره":    { s: 2, v: 285 },
-      "اواخر البقره":     { s: 2, v: 285 },
-      "خواتيم ال عمران":  { s: 3, v: 190 },
-      "ايه الصيام":       { s: 2, v: 183 },
-      "ايه الوضوء":       { s: 5, v: 6 },
-      "ايه السيف":        { s: 9, v: 5 },
-      "ايه المواريث":     { s: 4, v: 11 },
-      "ايه القصاص":       { s: 2, v: 178 },
-      "ايه الربا":        { s: 2, v: 275 },
-      "ايه الكرسي العظيم": { s: 2, v: 255 }
+      "ايه الكرسي": { s: 2, v: 255 },
+      "اية الكرسي": { s: 2, v: 255 },
+      "الكرسي": { s: 2, v: 255 },
+      "ايه النور": { s: 24, v: 35 },
+      "اية النور": { s: 24, v: 35 },
+      "ايه الدين": { s: 2, v: 282 },
+      "اية الدين": { s: 2, v: 282 },
+      "خواتيم البقره": { s: 2, v: 285 },
+      "اواخر البقره": { s: 2, v: 285 },
+      "خواتيم ال عمران": { s: 3, v: 190 },
+      "ايه الصيام": { s: 2, v: 183 },
+      "ايه الوضوء": { s: 5, v: 6 },
+      "ايه السيف": { s: 9, v: 5 },
+      "ايه المواريث": { s: 4, v: 11 },
+      "ايه القصاص": { s: 2, v: 178 },
+      "ايه الربا": { s: 2, v: 275 }
     };
 
     const nbVersets = [
@@ -280,8 +269,7 @@
       return `https://cdn.jsdelivr.net/gh/mfeti/quran-audio@v1.0.0/saad-al-ghamdi/${s}/${a}.mp3`;
     }
 
-    // Lancer une sourate (depuis le début ou depuis un verset précis)
-    function jouerSourate(num, versetDepart) {
+    function jouerSourate(num, versetDepart, unSeulVerset) {
       const total = nbVersets[num];
       if (!total) return;
       sourateActuelle = num;
@@ -291,6 +279,7 @@
       }
       indexVerset = (versetDepart && versetDepart >= 1 && versetDepart <= total)
         ? (versetDepart - 1) : 0;
+      modeVersetUnique = !!unSeulVerset;
       enLecture = true;
       btnPausePlay.textContent = "⏸️";
       statut.textContent = "السورة " + num + (versetDepart ? " - آية " + versetDepart : "");
@@ -317,13 +306,22 @@
     }
 
     audio.addEventListener('ended', () => {
-      if (enLecture) {
-        indexVerset++;
-        jouerVersetCourant();
+      if (!enLecture) return;
+
+      // Si mode "un seul verset" : s'arrêter après le verset
+      if (modeVersetUnique) {
+        enLecture = false;
+        btnPausePlay.textContent = "▶️";
+        statut.textContent = "انتهىVersículo";
+        vibrer([100,100,100]);
+        libererWakeLock();
+        return;
       }
+
+      indexVerset++;
+      jouerVersetCourant();
     });
 
-    // --- Reconnaissance vocale ---
     const Reconnaissance = window.SpeechRecognition || window.webkitSpeechRecognition;
     let reco = null;
 
@@ -343,7 +341,6 @@
           const t = normaliser(brut);
           if (i === 0) meilleurTexte = brut;
 
-          // 1) Chercher d'abord un verset connu (sans nom de sourate)
           if (!trouveVerset) {
             for (const nom in versetsConnus) {
               if (t.includes(normaliser(nom))) {
@@ -352,8 +349,6 @@
               }
             }
           }
-
-          // 2) Chercher une sourate
           if (!trouveSourate) {
             for (const nom in sourates) {
               if (t.includes(nom)) {
@@ -362,16 +357,17 @@
               }
             }
           }
-
           if (trouveVerset || trouveSourate) break;
         }
 
         statut.textContent = "سمعت: " + meilleurTexte;
 
         if (trouveVerset) {
-          jouerSourate(trouveVerset.s, trouveVerset.v);
+          // Lire UNIQUEMENT ce verset, puis s'arrêter
+          jouerSourate(trouveVerset.s, trouveVerset.v, true);
         } else if (trouveSourate) {
-          jouerSourate(trouveSourate);
+          // Lecture complète de la sourate
+          jouerSourate(trouveSourate, null, false);
         } else if (normaliser(meilleurTexte).includes('ايقاف') || normaliser(meilleurTexte).includes('توقف') || normaliser(meilleurTexte).includes('قف')) {
           arreter();
         } else {
@@ -431,6 +427,7 @@
       enLecture = false;
       versets = [];
       indexVerset = 0;
+      modeVersetUnique = false;
       btnPausePlay.textContent = "▶️";
       statut.textContent = "جاهز";
       libererWakeLock();
