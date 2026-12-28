@@ -8,7 +8,6 @@
   <meta name="theme-color" content="#000000">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black">
   <link rel="apple-touch-icon" href="icon.svg">
   <style>
     body {
@@ -39,7 +38,6 @@
       border-radius: 18px;
       cursor: pointer;
       -webkit-tap-highlight-color: transparent;
-      transition: background 0.2s, opacity 0.2s;
     }
     #btnEcouter {
       background: #c62828;
@@ -91,7 +89,7 @@
   <div class="haut">
     <h1>Coran Vocal</h1>
     <button id="btnInstall">📲 تثبيت التطبيق</button>
-    <button id="btnEcouter">🎤 اسأل عن سورة</button>
+    <button id="btnEcouter">🎤 اسأل عن سورة أو آية</button>
     <p id="statut" aria-live="assertive">جاهز</p>
   </div>
 
@@ -124,7 +122,6 @@
       try { if (navigator.vibrate) navigator.vibrate(motif); } catch (e) {}
     }
 
-    // --- Service Worker + Installation PWA ---
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => {
         navigator.serviceWorker.register('sw.js').catch(() => {});
@@ -137,7 +134,6 @@
       deferredPrompt = e;
       btnInstall.style.display = 'block';
     });
-
     btnInstall.addEventListener('click', async () => {
       vibrer(150);
       if (!deferredPrompt) return;
@@ -147,7 +143,6 @@
       btnInstall.style.display = 'none';
     });
 
-    // --- Wake Lock ---
     async function demanderWakeLock() {
       try { if ('wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {}
     }
@@ -158,7 +153,6 @@
       if (document.visibilityState === 'visible' && enLecture) demanderWakeLock();
     });
 
-    // --- Media Session ---
     function mettreAJourMediaSession(sourate, verset) {
       if ('mediaSession' in navigator) {
         navigator.mediaSession.metadata = new MediaMetadata({
@@ -186,6 +180,7 @@
         .replace(/\s+/g, ' ').trim();
     }
 
+    // --- Sourates ---
     const sourates = {
       "فاتحه": 1, "الفاتحه": 1, "الحمد": 1, "fatiha": 1,
       "بقره": 2, "البقره": 2, "baqara": 2,
@@ -250,6 +245,26 @@
       "الناس": 114, "ناس": 114, "nas": 114
     };
 
+    // --- Versets connus (sans dire le nom de la sourate) ---
+    // Chaque entrée : ce que l'utilisateur dit -> { sourate, verset }
+    const versetsConnus = {
+      "ايه الكرسي":       { s: 2, v: 255 },
+      "اية الكرسي":       { s: 2, v: 255 },
+      "الكرسي":           { s: 2, v: 255 },
+      "ايه النور":        { s: 24, v: 35 },
+      "ايه الدين":        { s: 2, v: 282 },
+      "خواتيم البقره":    { s: 2, v: 285 },
+      "اواخر البقره":     { s: 2, v: 285 },
+      "خواتيم ال عمران":  { s: 3, v: 190 },
+      "ايه الصيام":       { s: 2, v: 183 },
+      "ايه الوضوء":       { s: 5, v: 6 },
+      "ايه السيف":        { s: 9, v: 5 },
+      "ايه المواريث":     { s: 4, v: 11 },
+      "ايه القصاص":       { s: 2, v: 178 },
+      "ايه الربا":        { s: 2, v: 275 },
+      "ايه الكرسي العظيم": { s: 2, v: 255 }
+    };
+
     const nbVersets = [
       0, 7, 286, 200, 176, 120, 165, 206, 75, 129, 109, 123, 111, 43, 52, 99, 128,
       111, 110, 98, 135, 112, 78, 118, 64, 77, 227, 93, 88, 69, 60, 34, 30, 73, 54, 45,
@@ -265,7 +280,8 @@
       return `https://cdn.jsdelivr.net/gh/mfeti/quran-audio@v1.0.0/saad-al-ghamdi/${s}/${a}.mp3`;
     }
 
-    function jouerSourate(num) {
+    // Lancer une sourate (depuis le début ou depuis un verset précis)
+    function jouerSourate(num, versetDepart) {
       const total = nbVersets[num];
       if (!total) return;
       sourateActuelle = num;
@@ -273,10 +289,11 @@
       for (let i = 1; i <= total; i++) {
         versets.push(urlVerset(num, i));
       }
-      indexVerset = 0;
+      indexVerset = (versetDepart && versetDepart >= 1 && versetDepart <= total)
+        ? (versetDepart - 1) : 0;
       enLecture = true;
       btnPausePlay.textContent = "⏸️";
-      statut.textContent = "السورة " + num;
+      statut.textContent = "السورة " + num + (versetDepart ? " - آية " + versetDepart : "");
       vibrer(200);
       demanderWakeLock();
       jouerVersetCourant();
@@ -317,7 +334,8 @@
       reco.maxAlternatives = 5;
 
       reco.onresult = (e) => {
-        let trouve = null;
+        let trouveSourate = null;
+        let trouveVerset = null;
         let meilleurTexte = "";
 
         for (let i = 0; i < e.results[0].length; i++) {
@@ -325,19 +343,35 @@
           const t = normaliser(brut);
           if (i === 0) meilleurTexte = brut;
 
-          for (const nom in sourates) {
-            if (t.includes(nom)) {
-              trouve = sourates[nom];
-              break;
+          // 1) Chercher d'abord un verset connu (sans nom de sourate)
+          if (!trouveVerset) {
+            for (const nom in versetsConnus) {
+              if (t.includes(normaliser(nom))) {
+                trouveVerset = versetsConnus[nom];
+                break;
+              }
             }
           }
-          if (trouve) break;
+
+          // 2) Chercher une sourate
+          if (!trouveSourate) {
+            for (const nom in sourates) {
+              if (t.includes(nom)) {
+                trouveSourate = sourates[nom];
+                break;
+              }
+            }
+          }
+
+          if (trouveVerset || trouveSourate) break;
         }
 
         statut.textContent = "سمعت: " + meilleurTexte;
 
-        if (trouve) {
-          jouerSourate(trouve);
+        if (trouveVerset) {
+          jouerSourate(trouveVerset.s, trouveVerset.v);
+        } else if (trouveSourate) {
+          jouerSourate(trouveSourate);
         } else if (normaliser(meilleurTexte).includes('ايقاف') || normaliser(meilleurTexte).includes('توقف') || normaliser(meilleurTexte).includes('قف')) {
           arreter();
         } else {
